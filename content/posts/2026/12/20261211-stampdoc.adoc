@@ -1,0 +1,95 @@
+---
+author: iCesofT
+title: "StampDoc"
+description: "Marcas de agua únicas para fotos de documentos de identidad, procesadas solo en tu navegador."
+date: 2026-12-11T22:00:00+02:00
+draft: false
+tags:
+  - privacidad
+  - documentos
+  - marca de agua
+  - open source
+slug: "stampdoc"
+---
+:toc:
+:icons: font
+
+Aplicación web para añadir una marca de agua visible y única a las fotos de documentos de identidad antes de enviarlos. Las imágenes se procesan *solo en el navegador* y nunca se suben a ningún servidor.
+
+[NOTE]
+====
+Pruébala ahora: https://icesoft.blog/stampdoc/[icesoft.blog/stampdoc] +
+Código fuente: https://github.com/iCesofT/stampdoc[github.com/iCesofT/stampdoc] (licencia AGPL-3.0)
+====
+
+== El problema
+
+Cuando envías una copia de tu DNI, carné de conducir o pasaporte a un concesionario, una gestoría o una entidad financiera, esa imagen puede acabar reutilizándose para fines distintos del original. Una marca de agua con el destinatario, el motivo y la fecha hace que la copia sirva solo para lo que la enviaste y deja claro quién la recibió.
+
+== Qué hace
+
+. *Subir o fotografiar* el documento (en el móvil hay un botón "Hacer foto" que abre la cámara).
+. *Recortar*: detecta automáticamente el documento y endereza la perspectiva con OpenCV.js. Puedes ajustar las esquinas a mano o usar la imagen completa.
+. *Marcar*: escribes el texto de la marca (por ejemplo, _Solo financiación AutoXYZ_), eliges tamaño (5 niveles) y color (rojo, azul, verde, negro o gris). La marca se repite en diagonal sobre toda la imagen y añade una banda con la fecha y un ID único.
+. *Descargar* cada imagen como JPG, con el ID en el nombre del archivo.
+
+La vista previa se actualiza mientras configuras la marca.
+
+== Privacidad
+
+* El procesamiento (detección, recorte, marca y exportación) ocurre en tu navegador.
+* Las fotos no salen de tu dispositivo, en ninguna de las dos versiones.
+* Lo único que se guarda es el *registro del envío*: ID, fecha, destinatario, motivo, texto de la marca, estilo y nombres de archivo. Nunca las imágenes.
+
+== Dos versiones, un mismo código
+
+[cols="2,3,3",options="header"]
+|===
+| | Web (estática) | Completa
+
+| Servidor | Ninguno: sitio estático (GitHub Pages, Netlify, nginx...) | Node.js + SQLite, con Docker
+| Registro | `localStorage` del navegador | Base de datos en el servidor
+| Pantalla Registro (buscar, editar, borrar) | No | Sí
+| Exportar CSV | Sí, botón en la pantalla Marcar | Sí, desde la pestaña Registro
+| Destinatario y Motivo | Obligatorios | Obligatorios
+| Compartido entre dispositivos | No | Sí
+|===
+
+La versión *web* es la publicada en https://icesoft.blog/stampdoc/[icesoft.blog/stampdoc]. Su registro vive solo en el navegador de cada persona: si borra los datos del sitio, se pierde. Por eso incluye un botón para exportarlo a CSV y conservarlo.
+
+La versión *completa* está pensada para equipos que necesitan un registro central y consultable. Los valores del CSV que podrían interpretarse como fórmulas en Excel se neutralizan al exportar.
+
+== Instalación
+
+=== Versión web
+
+[source,bash]
+----
+npm install
+npm run build:web
+npx serve dist-web
+----
+
+Genera `dist-web/` con el front y OpenCV, sin API. Sirve esa carpeta desde cualquier hosting estático. La cámara en móvil exige HTTPS (salvo en `localhost`). El repositorio incluye un workflow de GitHub Actions que la publica en GitHub Pages en cada push a `main`.
+
+=== Versión completa
+
+[source,bash]
+----
+docker compose up -d --build
+----
+
+Abre `http://localhost:3500`. Sin Docker: `npm install && npm start` (Node 26, puerto 3000).
+
+El contenedor corre como usuario no root, con sistema de ficheros de solo lectura, sin capabilities y con `no-new-privileges`. El registro se guarda en el volumen `stampdoc-data`.
+
+== Tecnología
+
+* JavaScript puro en el navegador (módulos ES, sin framework) y Canvas para el renderizado.
+* https://github.com/TechStark/opencv-js[OpenCV.js] para detectar el documento y corregir la perspectiva.
+* Node.js, Express y SQLite en la versión completa.
+* Pruebas con el runner integrado de Node (`npm test`).
+
+== Licencia
+
+https://www.gnu.org/licenses/agpl-3.0.html[AGPL-3.0]. Si despliegas una versión modificada como servicio, debes ofrecer su código fuente a los usuarios.
