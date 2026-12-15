@@ -8,7 +8,7 @@ author = 'Francisco Javier Ahijado (aka iCesofT)'
 description = 'Blog personal de Francisco Javier Ahijado sobre tecnología, programación, desarrollo web, software libre, etc.'
 copyright = "Fco. Javier Ahijado"
 
-languageCode = 'es-ES'
+locale = 'es-ES'
 defaultContentLanguage = "es"
 defaultContentLanguageInSubdir = false
 enableMissingTranslationPlaceholders = false
