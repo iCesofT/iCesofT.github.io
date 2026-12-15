@@ -1,0 +1,200 @@
+---
+author: iCesofT
+title: "Pulso Reader"
+description: "Lector RSS y gestor de «leer después» y guardados, self-hosted y mono-usuario, con búsqueda full-text y chat sobre tus lecturas con Ollama."
+date: 2026-12-15T18:00:00+01:00
+draft: false
+toc: true
+featureImage: "/images/posts/pulso-reader/todo.png"
+thumbnail: "/images/posts/pulso-reader/todo.png"
+shareImage: "/images/posts/pulso-reader/todo.png"
+categories:
+  - Desarrollo
+tags:
+  - rss
+  - self-hosted
+  - nextjs
+  - typescript
+  - postgresql
+  - meilisearch
+  - ollama
+  - open source
+slug: "pulso-reader"
+---
+:toc:
+:icons: font
+
+Lector de fuentes RSS y gestor de «leer después» y páginas guardadas, pensado para montarlo en casa con Docker. Es mono-usuario y sin login: una herramienta personal, no un servicio. Si tienes Ollama a mano, añade etiquetado automático, búsqueda semántica y un chat que responde citando lo que has leído o guardado.
+
+[NOTE]
+====
+Código fuente: https://github.com/iCesofT/pulso-reader[github.com/iCesofT/pulso-reader] (licencia AGPL-3.0)
+====
+
+== Por qué
+
+Llevaba tiempo repartiendo la lectura entre un lector de feeds, una app de «leer después» y otra de marcadores. Tres sitios distintos, tres búsquedas distintas y ninguna forma de preguntar «¿dónde leí aquello sobre…?». Pulso Reader junta las tres cosas en una sola aplicación que controlo yo, con los datos en mi propio Postgres y ejecutándose en un entorno controlado (en mi caso, en un Mac mini M1 que tenía "parado").
+
+== Qué hace
+
+=== Fuentes RSS
+
+* Alta, baja, edición y activación/desactivación de fuentes, organizadas por categorías.
+* Lectura al estilo Feedly: barra lateral fija y colapsable, lista central con su propio scroll y solo artículos no leídos.
+* Marcado como leído al hacer clic o al pasar el artículo con el scroll. Los marcados se agrupan y se envían en una sola petición, así que no se nota.
+* Marcado en bloque: todo lo de la vista, o solo lo que tenga más de un día o más de una semana.
+* Filtro por idioma: solo se descargan noticias de fuentes cuyo idioma esté habilitado.
+* Un feed roto no detiene al resto: el error se guarda en la propia fuente y aparece como aviso en la barra lateral.
+* Purga diaria configurable de los artículos leídos que no se han guardado.
+
+.No leídos de la categoría «Development», con la barra lateral de categorías y sus contadores
+image::/images/posts/pulso-reader/todo.png[Pulso Reader: lista de artículos no leídos de una categoría]
+
+=== Leer después
+
+* Lista de lectura con artículos de los feeds y enlaces sueltos.
+* Si una web bloquea la petición normal (Cloudflare y compañía), el worker reintenta obtener el título con un navegador real.
+* Importación y exportación en JSON, o desde una lista de URLs.
+
+=== Guardados
+
+* Guarda un artículo del feed o cualquier URL. Un worker con Puppeteer descarga la página y extrae el contenido principal con Readability (HTML limpio + texto).
+* Vista de lista o de tarjetas con imagen.
+* Etiquetas libres. Con Ollama activado, al guardar se proponen de 3 a 5 etiquetas reutilizando las que ya existen, para no acabar con «herramienta», «herramientas» y «tools» a la vez.
+* Importación y exportación en CSV.
+
+.Guardados en vista de tarjetas, cada uno con sus etiquetas
+image::/images/posts/pulso-reader/guardados.png[Pulso Reader: guardados en vista de tarjetas con imagen y etiquetas]
+
+=== Búsqueda y chat
+
+* Búsqueda full-text con Meilisearch sobre no leídos, guardados o todo, con filtro por etiqueta.
+* Con Ollama, los artículos y guardados se convierten en embeddings (pgvector, 768 dimensiones, índice HNSW).
+* Chat sobre tus lecturas: la recuperación combina la búsqueda vectorial y la de Meilisearch con _Reciprocal Rank Fusion_, y la respuesta llega en streaming citando las fuentes.
+
+Ollama es opcional. Sin él, todo lo demás funciona igual; si falla, un guardado nunca se pierde, solo se queda sin etiquetas.
+
+== Arquitectura
+
+[source,text]
+----
+docker-compose.yml
+├── web          Next.js (App Router) + tRPC + UI
+├── worker       Node con cron interno (node-cron) + Puppeteer
+├── migrate      aplica las migraciones de Drizzle y termina
+├── postgres     datos relacionales + pgvector
+├── meilisearch  búsqueda full-text
+└── ollama       opcional (perfil aparte o instancia externa)
+----
+
+Es un monorepo con pnpm workspaces:
+
+[cols="1,3", options="header"]
+|===
+| Paquete | Contenido
+
+| `apps/web`
+| Next.js: páginas, componentes (Tailwind CSS + shadcn/ui) y routers tRPC.
+
+| `apps/worker`
+| Jobs periódicos: polling de feeds, purga, scraping, embeddings y resolución de títulos.
+
+| `packages/db`
+| Esquema Drizzle y migraciones.
+
+| `packages/shared`
+| Validación con Zod, parser de feeds, clientes de Meilisearch y Ollama, ajustes.
+|===
+
+El `web` y el `worker` van en contenedores separados a propósito: el scraping con Puppeteer es pesado y a veces se cuelga, y así no puede bloquear la aplicación. Además el worker es el sitio natural para todo lo que corre en segundo plano.
+
+Los ajustes (intervalo de polling, horas antes de purgar, modelo y URL de Ollama…) viven en una tabla `settings` editable desde `/settings`, sin reiniciar contenedores.
+
+=== Jobs del worker
+
+[cols="2,1,3", options="header"]
+|===
+| Job | Frecuencia | Qué hace
+
+| `pollFeeds`
+| Configurable (15 min por defecto)
+| Descarga los feeds activos, deduplica e inserta artículos nuevos.
+
+| `processScrapeJobs`
+| Cada minuto
+| Procesa la cola de scraping de guardados con Puppeteer.
+
+| `embedPending`
+| Cada minuto
+| Calcula embeddings pendientes si Ollama está activado.
+
+| `resolveLinkTitles`
+| Cada minuto
+| Reintenta obtener títulos de enlaces bloqueados (hasta 3 intentos).
+
+| `purgeRead`
+| Diario, a las 03:00
+| Borra los artículos leídos y no guardados más antiguos que el umbral.
+|===
+
+== Stack
+
+* *Frontend:* Next.js 16, React 19, Tailwind CSS 4, shadcn/ui, TanStack Query, date-fns.
+* *API:* tRPC 11 con Zod y superjson.
+* *Datos:* PostgreSQL con pgvector, Drizzle ORM.
+* *Búsqueda:* Meilisearch.
+* *Worker:* node-cron, Puppeteer, Mozilla Readability, jsdom, rss-parser.
+* *IA (opcional):* Ollama con `llama3.1` para chat y etiquetas, y `nomic-embed-text-v2-moe` para embeddings (ambos configurables).
+* *Tests:* Vitest contra una base de datos de test dedicada.
+
+== Puesta en marcha
+
+[source,bash]
+----
+git clone https://github.com/iCesofT/pulso-reader.git
+cd pulso-reader
+cp .env.example .env
+docker compose up --build
+----
+
+* Aplicación: http://localhost:3000
+* Meilisearch: http://localhost:7700
+
+[TIP]
+====
+Cambia `POSTGRES_PASSWORD` y `MEILI_MASTER_KEY` en `.env` *antes* del primer `docker compose up`. Una vez creados los volúmenes, cambiarlos en `.env` no modifica las credenciales guardadas; tendrías que recrearlos con `docker compose down -v`.
+====
+
+=== Activar Ollama
+
+Hay dos opciones, según dónde tengas Ollama. Se configura con `OLLAMA_BASE_URL` en `.env`:
+
+* *Ollama en Docker:* `OLLAMA_BASE_URL=http://ollama:11434` y arrancar con `docker compose --profile ollama up -d`.
+* *Ollama en el host:* `OLLAMA_BASE_URL=http://host.docker.internal:11434`. En Linux, Ollama tiene que escuchar en todas las interfaces (`OLLAMA_HOST=0.0.0.0`).
+
+Ese valor es solo el valor por defecto: lo que guardes en `/settings` tiene prioridad. Desde ahí también se activa Ollama y se eligen los modelos.
+
+=== Desarrollo sin Docker para web y worker
+
+[source,bash]
+----
+docker compose up -d postgres meilisearch
+pnpm install
+pnpm --filter db generate && pnpm --filter db migrate
+pnpm --filter web dev
+pnpm --filter worker dev
+----
+
+Los tests usan una base de datos aparte (`pulso_reader_test`) y fallan de inmediato si `DATABASE_URL` no contiene `_test`, para no vaciar por error los datos reales. El `README` del repositorio explica cómo crearla.
+
+== Fuera de alcance
+
+Hay cosas que no están y, por ahora, no se esperan:
+
+* Varios usuarios o autenticación. Si lo expones fuera de tu red, ponlo detrás de un proxy con autenticación o de una VPN.
+* Descarga local de imágenes de los guardados: se enlazan las originales.
+* Apps móviles nativas y notificaciones push.
+
+== Licencia
+
+Pulso Reader se distribuye bajo la https://www.gnu.org/licenses/agpl-3.0.html[GNU Affero General Public License v3.0 o posterior]. Si ofreces una versión modificada como servicio en red, tienes que poner su código fuente a disposición de sus usuarios.
