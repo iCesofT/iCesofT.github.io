@@ -33,7 +33,9 @@ Código fuente: https://github.com/iCesofT/pulso-reader[github.com/iCesofT/pulso
 
 == Por qué
 
-Llevaba tiempo repartiendo la lectura entre un lector de feeds, una app de «leer después» y otra de marcadores. Tres sitios distintos, tres búsquedas distintas y ninguna forma de preguntar «¿dónde leí aquello sobre…?». Pulso Reader junta las tres cosas en una sola aplicación que controlo yo, con los datos en mi propio Postgres y ejecutándose en un entorno controlado (en mi caso, en un Mac mini M1 que tenía "parado").
+Llevaba tiempo repartiendo la lectura entre un lector de feeds (https://feedly.com[Feedly.com]), una app de «leer después» y otra de marcadores. Tres sitios distintos, tres búsquedas distintas y ninguna forma de preguntar «¿dónde leí aquello sobre…?». Pulso Reader junta las tres cosas en una sola aplicación que controlo yo, con los datos en mi propia base de datos PostgreSQL y ejecutándose en un entorno controlado (en mi caso, en un Mac mini M1 que tenía "parado").
+
+Así con todo, me puse a trabajar con Claude y como resultado tengo esta aplicación que ahora comparto con vosotros.
 
 == Qué hace
 
