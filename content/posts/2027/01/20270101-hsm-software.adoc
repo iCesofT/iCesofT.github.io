@@ -1,6 +1,6 @@
 ---
 author: iCesofT
-title: "iCesofT Software HSM"
+title: "HSM Software"
 description: "Un HSM software para criptografía de pagos y postcuántica: ceremonia de la LMK con control dual, PIN blocks ISO 9564, MAC retail, ML-KEM y ML-DSA, escalable en Kubernetes."
 date: 2027-01-01T12:00:00+01:00
 draft: false
@@ -46,7 +46,7 @@ Además, JDK 25 trae de serie ML-KEM (FIPS 203) y ML-DSA (FIPS 204). Era una bue
 
 La LMK es una clave AES-256 que resulta del XOR de N componentes (entre 2 y 9) aportados por custodios distintos. Un mismo custodio no puede aportar dos componentes (control dual). La LMK nunca se guarda: solo su KCV.
 
-[plantuml,hsm-ceremonia,svg]
+[plantuml,"hsm-ceremonia",svg]
 .Estados del módulo de seguridad
 ----
 @startuml
@@ -68,7 +68,7 @@ Cada reinicio deja el HSM `SEALED`: las operaciones devuelven `503` hasta que lo
 
 === Jerarquía de claves
 
-[plantuml,hsm-jerarquia,svg]
+[plantuml,"hsm-jerarquia",svg]
 .De los componentes de los custodios a las claves de trabajo
 ----
 @startuml
@@ -133,7 +133,7 @@ K --> (ML-DSA)
 
 Dos instancias pueden intercambiar una clave sin compartir una KEK previa:
 
-[plantuml,hsm-transporte-kem,svg]
+[plantuml,"hsm-transporte-kem",svg]
 .Transporte de una clave con ML-KEM
 ----
 @startuml
