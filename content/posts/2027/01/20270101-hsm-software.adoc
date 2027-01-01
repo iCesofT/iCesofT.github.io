@@ -1,0 +1,338 @@
+---
+author: iCesofT
+title: "iCesofT Software HSM"
+description: "Un HSM software para criptografía de pagos y postcuántica: ceremonia de la LMK con control dual, PIN blocks ISO 9564, MAC retail, ML-KEM y ML-DSA, escalable en Kubernetes."
+date: 2027-01-01T12:00:00+01:00
+draft: false
+toc: true
+categories:
+  - Desarrollo
+tags:
+  - java
+  - spring boot
+  - angular
+  - criptografía
+  - pagos
+  - postcuántica
+  - kubernetes
+  - arquitectura hexagonal
+  - open source
+slug: "hsm-software"
+---
+:toc:
+:icons: font
+
+Un módulo de seguridad (HSM) *software* para criptografía de pagos y criptografía postcuántica. Gestiona una clave maestra (LMK) creada en una ceremonia con control dual, guarda las claves de trabajo cifradas bajo ella y ofrece por API REST las operaciones típicas de un HSM de pagos: cifrado, MAC, PIN blocks, traducción de PIN, importación y exportación de claves y firmas. Incluye una consola web y se despliega con Docker Compose o en Kubernetes con un plano de datos que escala en horizontal.
+
+[NOTE]
+====
+Código fuente: https://github.com/iCesofT/hsm-software[github.com/iCesofT/hsm-software] (licencia AGPL-3.0)
+====
+
+[WARNING]
+====
+Es un HSM *software*. No tiene certificación FIPS 140-3 ni PCI PTS HSM, y no ofrece la protección física de un HSM hardware: las claves en claro existen en la memoria de la JVM mientras se usan. Sirve para aprender, para entornos de desarrollo y pruebas, y como base para experimentar. Antes de usarlo con claves reales, lee las limitaciones del final y la política de seguridad del repositorio.
+====
+
+== Por qué
+
+Los HSM de pagos son cajas negras caras. Para entender cómo funciona una ceremonia de clave maestra, qué es un PIN block ISO-4 o cómo se transporta una clave entre dos HSM, normalmente hace falta acceso a un equipo físico y a su documentación propietaria. Este proyecto implementa esas piezas con la JCA de Java, de forma abierta y con tests basados en los vectores de las normas.
+
+Además, JDK 25 trae de serie ML-KEM (FIPS 203) y ML-DSA (FIPS 204). Era una buena ocasión para ver cómo encaja la criptografía postcuántica en un HSM de pagos: transporte de claves entre HSM con ML-KEM, firmas con ML-DSA y replicación de la LMK entre nodos cifrada con ML-KEM-1024.
+
+== Qué hace
+
+=== Ceremonia de la clave maestra
+
+La LMK es una clave AES-256 que resulta del XOR de N componentes (entre 2 y 9) aportados por custodios distintos. Un mismo custodio no puede aportar dos componentes (control dual). La LMK nunca se guarda: solo su KCV.
+
+[plantuml,hsm-ceremonia,svg]
+.Estados del módulo de seguridad
+----
+@startuml
+hide empty description
+[*] --> UNINITIALIZED
+UNINITIALIZED --> UNINITIALIZED : el administrador inicia\nla ceremonia (N componentes)
+UNINITIALIZED --> OPERATIONAL : el último custodio\naporta su componente
+OPERATIONAL --> SEALED : sellado manual\no reinicio del servicio
+SEALED --> OPERATIONAL : N custodios aportan\ncomponentes con el KCV correcto
+@enduml
+----
+
+. El administrador crea al menos un usuario con el rol `KEY_CUSTODIAN`.
+. Inicia la ceremonia indicando cuántos componentes hacen falta.
+. Cada custodio, con *su propia sesión*, aporta un componente de 32 bytes. Puede generarlo el propio HSM, pero debe anotarlo junto con su KCV, porque no se vuelve a mostrar.
+. Con el último componente, el HSM pasa a `OPERATIONAL`.
+
+Cada reinicio deja el HSM `SEALED`: las operaciones devuelven `503` hasta que los custodios vuelven a aportar sus componentes. Si se pierden los componentes, las claves almacenadas son irrecuperables por diseño.
+
+=== Jerarquía de claves
+
+[plantuml,hsm-jerarquia,svg]
+.De los componentes de los custodios a las claves de trabajo
+----
+@startuml
+skinparam componentStyle rectangle
+rectangle "Componente custodio 1" as C1
+rectangle "Componente custodio 2" as C2
+rectangle "Componente custodio N" as CN
+circle "XOR" as X
+rectangle "LMK AES-256\n(solo en memoria)" as LMK
+rectangle "Claves de trabajo\nen la base de datos" as K
+C1 --> X
+C2 --> X
+CN --> X
+X --> LMK
+LMK --> K : AES-256-GCM\nAAD = id, algoritmo, uso
+K --> (KEK / ML-KEM)
+K --> (PEK)
+K --> (MAC)
+K --> (DEK)
+K --> (ML-DSA)
+@enduml
+----
+
+* *Claves en reposo:* cifradas con AES-256-GCM bajo la LMK, con un IV aleatorio por clave. El AAD es `icesoft-hsm|id|algoritmo|uso`, así que un registro manipulado, o copiado a otra identidad o a otro uso, deja de descifrarse. Es el mismo propósito que un key block TR-31.
+* *Higiene de memoria:* las claves en claro se borran tras cada operación (`ClearKey` es `AutoCloseable`).
+* *Una clave, un uso:* cada clave tiene un `KeyUsage` y solo se usa para eso, y solo si está `ACTIVE`.
+* *Fuerza de la clave protectora:* una clave solo puede proteger a otra de fuerza igual o menor. Una TDES de 2 claves (80 bits) no puede envolver una AES-256.
+* *Claves privadas dentro del módulo:* las asimétricas (ML-KEM, ML-DSA) se generan siempre dentro del HSM y nunca se exportan.
+
+=== Capacidades criptográficas
+
+[cols="1,3", options="header"]
+|===
+| Área | Algoritmos
+
+| Claves simétricas
+| TDES de 2 y 3 claves (paridad impar), AES-128/192/256, HMAC-SHA256
+
+| Postcuántico
+| ML-KEM-768/1024 (FIPS 203) y ML-DSA-65/87 (FIPS 204), nativos del JDK 25
+
+| Cifrado de datos
+| AES-GCM (IV aleatorio, AAD opcional); AES y TDES en CBC y ECB
+
+| MAC
+| ISO 9797-1 alg. 3 (retail / ANSI X9.19), AES-CMAC (RFC 4493), HMAC-SHA256. Verificación en tiempo constante
+
+| PIN
+| ISO 9564 formatos 0, 1 y 3 (TDES) y formato 4 (AES); traducción entre claves y formatos
+
+| Importación
+| Por componentes (XOR), envuelta con KEK (TDES-ECB o AES-KWP, RFC 5649) o vía ML-KEM
+
+| Exportación
+| Envuelta con KEK o hacia una clave pública ML-KEM externa
+
+| Firmas
+| ML-DSA
+|===
+
+=== Transporte postcuántico de claves entre dos HSM
+
+Dos instancias pueden intercambiar una clave sin compartir una KEK previa:
+
+[plantuml,hsm-transporte-kem,svg]
+.Transporte de una clave con ML-KEM
+----
+@startuml
+participant "HSM receptor" as R
+participant "HSM emisor" as E
+R -> R : genera ML_KEM_1024 (KEY_ENCAPSULATION)
+R --> E : clave pública X.509
+E -> E : ML-KEM encapsulate → secreto compartido
+E -> E : HKDF-SHA256(secreto, info = algoritmo) → AES-256
+E -> E : AES-KWP(clave transportada)
+E --> R : encapsulation + wrappedKey + KCV
+R -> R : decapsulate → HKDF → unwrap → guarda bajo su LMK
+R -> R : compara el KCV esperado
+@enduml
+----
+
+El algoritmo transportado forma parte del `info` de HKDF, así que un bloque no puede importarse como otro tipo de clave.
+
+=== Auditoría encadenada
+
+Cada evento de auditoría incluye el hash SHA3-256 del anterior, y un registro de cabecera bloqueado de forma pesimista serializa las escrituras. `GET /api/v1/audit-events/verification` detecta eventos alterados, insertados o borrados. Se registran ceremonias, sellados, el ciclo de vida de las claves, exportaciones, logins (válidos y fallidos) y la gestión de usuarios.
+
+=== Usuarios y roles
+
+La autenticación es propia, sin Keycloak: el servicio emite JWT firmados con HS256 y las contraseñas se guardan con BCrypt. Un login con un usuario inexistente tarda lo mismo que uno con un usuario real.
+
+[cols="1,3", options="header"]
+|===
+| Rol | Puede
+
+| `ADMINISTRATOR`
+| Gestionar usuarios, iniciar o cancelar la ceremonia, sellar
+
+| `KEY_CUSTODIAN`
+| Aportar componentes de la LMK, importar claves por componentes
+
+| `KEY_MANAGER`
+| Generar, importar, exportar, suspender, reactivar y destruir claves
+
+| `CRYPTO_OPERATOR`
+| Cifrado, MAC, PIN y firmas
+
+| `AUDITOR`
+| Consultar y verificar la auditoría
+|===
+
+=== Consola web
+
+Angular 22 con componentes standalone, signals, sin zone.js y Angular Material 3. El menú se filtra según los roles del usuario: módulo de seguridad (ceremonia, desellado, sellado), claves, operaciones, auditoría, usuarios y cuenta. Iconos y tipografía se sirven desde el propio contenedor, sin CDN externos, para cumplir una CSP restrictiva.
+
+== Arquitectura
+
+El backend sigue DDD y arquitectura hexagonal (ya hablé de ella en link:/2025/07/01/arquitectura-hexagonal/[otra entrada]). Maven impone la dirección de las dependencias: si el dominio intentara usar Spring o JPA, no compilaría.
+
+[source,text]
+----
+hsm-software
+├── hsm-domain          agregados, value objects, reglas e interfaces de repositorio
+├── hsm-application     casos de uso y puertos de salida
+├── hsm-crypto-jca      motor criptográfico sobre JCA, sin Spring
+├── hsm-infrastructure  adaptadores JPA, REST, seguridad y configuración
+├── hsm-bootstrap       raíz de composición Spring Boot
+├── hsm-web             consola Angular servida por nginx
+└── deploy/helm         chart de Kubernetes
+----
+
+[cols="1,3", options="header"]
+|===
+| Bounded context | Responsabilidad
+
+| Security module
+| Ceremonia de la LMK con control dual, sellado y desellado
+
+| Key management
+| Ciclo de vida de claves, importación y exportación
+
+| Payment crypto
+| Vocabulario de las operaciones: PAN, PIN, formatos de PIN block, algoritmos de MAC
+
+| Audit
+| Registro encadenado a prueba de manipulación
+
+| Identity
+| Usuarios, roles y autenticación
+|===
+
+Como `hsm-domain`, `hsm-application` y `hsm-crypto-jca` no dependen de Spring, el núcleo también se puede usar como librería implementando los repositorios, un `UnitOfWork` y las señales del clúster. Los tests incluyen una implementación completa en memoria (`InMemoryHsm`) que sirve de ejemplo.
+
+=== Una sola LMK, muchos nodos
+
+La parte más interesante fue llevarlo a Kubernetes con varias réplicas sin perder la idea de *una única LMK y un único punto de gestión*. La decisión está documentada en la ADR 0001 del repositorio:
+
+[source,text]
+----
+ Custodios / administradores ──► hsm-control (1 réplica)
+                                   ceremonia, sellado, claves, usuarios, auditoría
+                                        │ escribe            ▲ LMK cifrada con ML-KEM
+                                   PostgreSQL ── cluster_epoch ──┐
+                                        │ lee                     ▼
+ Clientes de pago ──► Service ──► hsm-crypto × N (HPA)
+                                   cifrado, MAC, PIN, firma; caché de claves en memoria
+----
+
+* *Misma imagen, tres perfiles:* sin perfil (todo en uno), `control` (una réplica) y `crypto` (tantas como hagan falta). Los endpoints que no le tocan a un nodo devuelven `404`.
+* *Propagación por épocas:* una fila `cluster_epoch` con dos contadores. Suspender, reactivar o destruir una clave incrementa `keys_epoch`; sellar incrementa `seal_epoch`. Cada nodo la consulta cada segundo: vacía su caché o se sella. Descarté `LISTEN/NOTIFY` de PostgreSQL para no atar el esquema a un motor y no perder notificaciones en las reconexiones.
+* *Replicación de la LMK:* un nodo sellado pide la LMK a un nodo operativo. La recibe cifrada con ML-KEM-1024 hacia un par efímero tras demostrar su identidad con un token proyectado de ServiceAccount, verificado con `TokenReview`. Además, el nodo que entrega comprueba que la IP de origen es la del pod ligado al token. Los custodios solo desellan el nodo de control; el resto lo sigue.
+* *Camino caliente sin base de datos:* cada nodo cachea las claves que usa, con el material aún cifrado bajo la LMK, y lee la LMK sin bloqueo. Una operación criptográfica ya no abre transacción ni consulta PostgreSQL.
+
+=== Rendimiento
+
+Con k6 contra *un solo nodo* en un portátil (k6, la JVM y PostgreSQL en la misma máquina, así que las cifras son orientativas):
+
+[cols="2,1,1,1", options="header"]
+|===
+| Carga | Peticiones | p99 | Errores
+
+| 1000 MAC AES-CMAC/s, 30 s
+| 30 003
+| 0,98 ms
+| 0 %
+
+| 5000 MAC AES-CMAC/s, 20 s
+| 99 933
+| 1,7 ms
+| 0 %
+|===
+
+Durante 10 000 operaciones, PostgreSQL registró solo 7 lecturas de `managed_key`. Cifrar el tráfico entre nodos con WireGuard añadió entre 30 y 70 µs a la mediana.
+
+== Stack
+
+* *Backend:* Java 25, Spring Boot 4.2, Spring Security, JPA/Hibernate y Liquibase con un esquema portable.
+* *Criptografía:* JCA del JDK 25, incluidos ML-KEM y ML-DSA nativos.
+* *Base de datos:* PostgreSQL 18. Los tipos son genéricos, así que cambiar a Oracle, SQL Server, MySQL/MariaDB o DB2 es añadir el driver y cambiar la URL.
+* *Frontal:* Angular 22 + Angular Material, servido por nginx.
+* *Despliegue:* Docker Compose o un chart de Helm con NetworkPolicy, PDB y HPA.
+* *Tests:* JUnit con vectores de RFC 4493, ISO 9797-1 y ANSI X9.19; Testcontainers contra PostgreSQL real; un API de Kubernetes simulado para `TokenReview`; k6 para la carga.
+
+== Puesta en marcha
+
+[source,bash]
+----
+git clone https://github.com/iCesofT/hsm-software.git
+cd hsm-software
+cp .env.example .env        # cambia todas las contraseñas y el secreto JWT
+docker compose up -d --build
+----
+
+* Consola web: http://localhost:4200
+* API REST (OpenAPI): http://localhost:8080/swagger-ui.html
+* Salud operativa: http://localhost:8080/actuator/health/operational (`503` si está sellado)
+
+El usuario inicial es `HSM_ADMIN_USERNAME` / `HSM_ADMIN_PASSWORD` del `.env`. A partir de ahí toca hacer la ceremonia desde la consola.
+
+Un ejemplo con el API: traducir un PIN block de ISO-0 (TDES) a ISO-4 (AES).
+
+[source,bash]
+----
+TOKEN=$(curl -s localhost:8080/api/v1/auth/token -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"..."}' | jq -r .accessToken)
+
+curl -s localhost:8080/api/v1/crypto/pin-blocks/translation \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sourceKeyId":"…","sourceFormat":"ISO_0","destinationKeyId":"…",
+       "destinationFormat":"ISO_4","pinBlock":"…","pan":"4111111111111111"}'
+----
+
+[TIP]
+====
+Para desarrollo, `HSM_AUTO_UNSEAL_COMPONENTS` acepta los componentes separados por comas y desella el HSM al arrancar. *No lo uses en producción.*
+====
+
+=== En Kubernetes
+
+[source,bash]
+----
+kubectl create namespace payments
+kubectl -n payments create secret generic hsm-secrets \
+  --from-literal=jwt-secret="$(openssl rand -hex 32)" \
+  --from-literal=database-password='…' \
+  --from-literal=admin-password='…'
+helm install hsm deploy/helm/icesoft-hsm -n payments \
+  --set existingSecret=hsm-secrets \
+  --set database.url=jdbc:postgresql://hsm-db-rw:5432/hsm
+----
+
+Requiere Kubernetes 1.29 o superior y un PostgreSQL externo (por ejemplo, CloudNativePG). En producción, el tráfico entre nodos debe ir cifrado con WireGuard en la CNI (Cilium, Calico o `--flannel-backend=wireguard-native` en k3s).
+
+== Limitaciones y siguientes pasos
+
+* *Tráfico dentro del clúster:* viaja por HTTP; los JWT, PIN y PAN de los clientes deben ir cifrados por la CNI.
+* *Arranque en frío:* si se paran todos los nodos, los custodios tienen que desellar el nodo de control.
+* *Importación por componentes:* recibe todos los componentes en una sola petición; el control dual entre usuarios solo se aplica a la LMK.
+* *Login:* sin limitación de intentos ni revocación de JWT.
+* *PIN en memoria:* el PIN en claro pasa por objetos `String` inmutables, que no se pueden borrar. Un HSM físico lo resuelve en hardware.
+* *Pendiente:* key blocks TR-31 / ANSI X9.143, DUKPT (X9.24-3), verificación de PIN (IBM 3624, Visa PVV), CVV/CVC y firmas híbridas clásico + PQC.
+
+Las vulnerabilidades se comunican en privado a través de los avisos de seguridad de GitHub, nunca en issues públicos.
+
+== Licencia
+
+iCesofT HSM se distribuye bajo la https://www.gnu.org/licenses/agpl-3.0.html[GNU Affero General Public License v3.0 o posterior]. Si lo distribuyes, o si ofreces una versión modificada como servicio en red (por ejemplo, un HSM accesible por su API), tienes que poner su código fuente a disposición de sus usuarios. Esto también se aplica a los módulos usados como librería.
